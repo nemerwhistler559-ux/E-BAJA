@@ -4,7 +4,7 @@
  */
 #include <hidef.h>
 #include "derivative.h"
-#include "../../vcu_api.h"
+#include "../vcu_api.h"
 
 /*
  * 控制DZ60的46脚（PTA0）给光耦输入。

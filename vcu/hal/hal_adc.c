@@ -4,7 +4,7 @@
  */
 #include <hidef.h>
 #include "derivative.h"
-#include "../../vcu_api.h"
+#include "../vcu_api.h"
 
 void Hal_Adc_Init(void)
 {

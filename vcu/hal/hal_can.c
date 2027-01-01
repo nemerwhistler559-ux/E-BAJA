@@ -4,7 +4,7 @@
  */
 #include <hidef.h>
 #include "derivative.h"
-#include "../../vcu_api.h"
+#include "../vcu_api.h"
 
    	void CAN_init(void)               //---CAN初始化函数---
    	{
