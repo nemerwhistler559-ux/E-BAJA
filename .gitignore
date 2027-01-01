@@ -1,0 +1,29 @@
+# 编译/链接产物
+*.o
+*.obj
+*.abs
+*.s19
+*.hex
+*.map
+*.lst
+*.sx
+*.dbg
+*.rbf
+
+# CodeWarrior 工程临时文件
+*.bak
+*.tmp
+*_Data/
+*/bin/
+*/obj/
+*/*.err
+
+# IDE / 编辑器
+.vscode/
+.idea/
+
+# Python / 测试
+__pycache__/
+*.pyc
+.pytest_cache/
+mdf_recordings/
