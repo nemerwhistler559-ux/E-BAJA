@@ -2,146 +2,64 @@
 
 大连理工大学凌魂巴哈车队 · 电气组软件仓库。
 
-本仓库是「按分层嵌入式架构重构后的现有程序」：把原先两个单文件巨石程序（`2025VCU_最终验证版.c` 2008 行 / `yb26BAHA.c` 994 行）拆解为分层模块化工程。
+本仓库把原先两个单文件程序（`2025VCU_最终验证版.c` 2008 行、`yb26BAHA.c` 994 行）按分层架构重构为模块化工程。当前 **Phase-1.5**：`vcu/` 已重组为四个 SWC + 调度，行为与原程序等价；`display/` 仍为 Phase-1 结构。尚未在 CodeWarrior 中重新编译验证。
 
-> **当前状态：Phase-1.5**
-> - `vcu/` 主控已重组为「四 SWC（`components/`）+ 调度（`scheduler/`）+ 服务库（`common_libs/`）+ 驱动（`driver/`）+ HAL（`hal/`）」，行为与原 2025VCU 最终验证版等价；VCU-3 补上了初次重组漏迁的 `imu_safety` 子模块。
-> - `display/` 仪表程序仍为 Phase-1 的四层结构（`app/middleware/driver/hal`），未参与 Phase-1.5 重组。
-> - 逻辑与参数未改动；**尚未在 CodeWarrior 中重新编译验证**，第一次编译若报错请以编译日志为准修正细节。
-> - Phase-2 重构清单见文末。
+## 开发思路：敏捷迭代，以准入验证为核心
 
----
+采用敏捷开发：小步迭代、短周期交付，每个改动走 开票 → 分支 → Commit（`VCU-XXX:`）→ MR → CI → 发布。**核心是准入验证，而不是把测试堆在末端兜底**——每个环节进入下一步之前先验证，不合格就不放行，把退化拦在前面。
 
-## 一、架构：全栈四层 + 调度壳
+- **准入在前**：合并或进入下一环节前，先过 3A 测试、CI、代码评审、SIL（规划中）等准入关口；
+- **每步不退化**：上一次通过的验证，这一次必须同样通过；
+- **准出兜底**：集成回归、台架/实车测试是最后防线，而不是唯一防线。
 
-```
-应用层(SWC)  →  服务/中间件层(common_libs)  →  驱动层(driver)  →  HAL(hal)  →  MC9S08DZ60
-                                ↑ 应用层也直接调用驱动层的设备 API
-```
+### Git 分支类型
 
-| 层 | 职责 | VCU 目录 | 仪表目录（Phase-1，未重组） |
+| 类型 | 命名 | 保护 | 说明 |
 |---|---|---|---|
-| ① 应用层 SWC | 业务规则、状态机、仲裁决策 | `vcu/components/<SWC>/{SourceCode,subModules}/` | `display/app/` |
-| ② 服务/中间件层 | 与硬件、整车业务无关的通用处理：滤波、工程量换算、查表、协议编解码 | `vcu/common_libs/` | `display/middleware/` |
-| ③ 驱动层 | 设备驱动 + **中断入口**（ISR 只报信，业务在被调度的函数里做） | `vcu/driver/` | `display/driver/` |
-| ④ HAL 硬件抽象层 | 寄存器初始化配置 + 原始读写（换芯片只改这层） | `vcu/hal/` | `display/hal/` |
+| 开发分支（主线） | `develop/2027` | 受保护 | 主线代码，当前仓库主分支即 `develop/2027`；所有改动最终合入这里 |
+| 特性分支 | `feature/xxxx` | 受保护 | 特性开发、阶段性分支，从 `develop/2027` 切出，完成后经评审合入主线 |
+| 用户分支 | `user/<用户名>/<简短描述>` | 不受保护 | 个人开发分支，可自由提交和修改，不影响主线；验证通过后提 MR 合入 |
 
-**三条铁律**
-1. 生成代码/自动生成物独立成文件、永不手改（后续 Simulink 生成物放对应子模块目录，不改手写包装接口）；
-2. 应用层与服务层不出现寄存器名；应用层不直接写引脚，只调用驱动/HAL 接口（现存越层写法的清理清单见 `docs/架构说明.md` §5）；
-3. ISR 写在驱动层、体内只报信或收数据；业务由调度调用的 runnable 完成。
+命名用小写字母、数字和连字符，不用中文；例如 `feature/torque-vector`、`user/qiyu13/fix-torque-compensation`。
 
-**调度现状**：RTC 10ms 节拍中断（`driver/drv_rtc.c`）→ 置 `ds_bz`(20ms 请求，最多积压 3)/`fs_bz`(100ms 请求，最多积压 2) → `scheduler/scheduler.c` 的 `App_Run()` 每轮按固定顺序调用：
+`develop/2027` 与 `feature/*` 受保护：禁止删除和强制推送，任何合入都必须经仓库 owner 评审通过后合并；`user/*` 不受保护：个人可自由改动，功能验证 / SIL 通过后提 MR，由 owner 评审后合入受保护分支。
 
-```
-SigPro_Run → SafetyMonitor_Run → CalMotTrq_Run → Telem_Run
-```
+## 架构：四层 + 调度
 
-各 SWC 自行按 `ds_bz`/`fs_bz` 门控并消费请求。跨 SWC 共享信号走 `vcu_globals.h` 全局变量（替代 AUTOSAR RTE 端口的简化）。Phase-2 计划把固定顺序改为表驱动调度。
+| 层 | 目录 | 职责 |
+|---|---|---|
+| ① 应用层 | `vcu/components/` | 业务规则、状态机、仲裁决策：SigPro / CalMotTrq / SafetyMonitor / Telem 四个 SWC 及其子模块 |
+| ② 服务/中间件层 | `vcu/common_libs/` | 与整车业务无关的通用算法：滤波、工程量换算、查表、工具 |
+| ③ 驱动层 | `vcu/driver/` | 设备驱动与中断入口：ADC、PWM、RTC 节拍、CAN、九轴串口 |
+| ④ HAL 硬件抽象层 | `vcu/hal/` | 寄存器、引脚、外设的初始化与原始读写；换芯片只改这一层 |
 
-**不属于四层、单列的两部分**：`sil/`（PC 上运行的软件在环测试台，规划中）与 `generators/`（构建期代码生成器，规划中）。它们不是固件运行层，详见 `docs/SIL.md`、`docs/代码生成器.md`。
+`main.c` 只做上电初始化一次和 `for(;;) App_Run()`；`scheduler/` 每轮按序调用 `SigPro → SafetyMonitor → CalMotTrq → Telem` 四个 runnable，是替代 RTE 的简化调度。`sil/`（软件在环测试）与 `generators/`（代码生成器）是测试与构建期工具，不属于四层。
 
-### 文档索引
+### 分层带来什么好处
 
-| 文档 | 内容 |
+- **可维护**：大文件拆成职责单一的小文件；整车规则集中在各 SWC 子模块，并以规则编号写在 `docs/业务逻辑.md`，改制动优先只看 `CalMotTrq_VCU_SWC`。
+- **可扩展**：加功能就是加子模块或 SWC，不动其他层；改标定只动 `vcu_config.h`。
+- **可测试**：应用逻辑不依赖寄存器，可用 mock 的 HAL/驱动在 PC 上跑 SIL（规划中），每层都能独立验证。
+- **可移植**：换芯片（如 SK322X407）只重写 `hal/` 和少量驱动实现，上层接口不变。
+- **可复用**：`common_libs/` 的滤波、换算、查表与整车无关，可跨项目复用；驱动与 HAL 同理。
+- **易协作**：SWC 边界清晰，可按子模块并行开发，评审与定位问题的范围更小。
+
+## 文档与仓库导航
+
+| 位置 | 内容 |
 |---|---|
-| [`docs/架构说明.md`](docs/架构说明.md) | 四层逐层清单、依赖规则、两个信号例子、越层残留与 Phase-2、与网页/AUTOSAR 口径对照、SIL 与生成器单列说明 |
-| [`docs/业务逻辑.md`](docs/业务逻辑.md) | 全部整车业务规则显式化并编号（`SIG/BR/PB/RV/CM/BP/DR/RP/TV/IM/SD/VF/DE/TL`），含状态机、阈值表、优先级、信号字典；可直接当 SIL 用例依据 |
-| [`docs/SIL.md`](docs/SIL.md) | 软件在环是什么/不是什么、现状阻碍、目标目录与 mock、首批用例清单、落地顺序 |
-| [`docs/代码生成器.md`](docs/代码生成器.md) | 模型生成（Simulink→`torque_vector`）与协议/配置生成（canpiler 类）两类生成器对 E-BAJA 的作用、成本、节奏与生成物规则 |
-| [`docs/拆解对照表.md`](docs/拆解对照表.md) | 原 2008 行函数 → 当前文件的逐项对照、重命名表、已知差异、Phase-2 清单 |
+| [`docs/架构说明.md`](docs/架构说明.md) | 四层逐层职责、依赖规则、设计取舍与改进项 |
+| [`docs/业务逻辑.md`](docs/业务逻辑.md) | 整车业务规则与阈值（编号化，可作测试依据） |
+| [`docs/SIL.md`](docs/SIL.md) | 软件在环测试说明（规划中，不属于四层） |
+| [`docs/代码生成器.md`](docs/代码生成器.md) | 代码生成器说明（规划中，不属于四层） |
+| [`docs/拆解对照表.md`](docs/拆解对照表.md) | 原函数 → 新文件对照 |
+| `vcu/`、`display/`、`legacy/` | 主控程序、仪表程序、原程序存档（只读） |
+| `sil/`、`generators/` | 规划占位，尚未实现 |
 
-飞书知识库「02_软件工程 / 软件架构详解、软件开发流程」为导读材料，可能与仓库最新结构存在滞后；以本仓库 `docs/` 与代码为准。
+## 编译
 
----
+在 CodeWarrior HCS08 中为 `vcu/` 与 `display/` **分别建工程**：把对应目录下全部 `.c` 加入源码组，程序根目录加入 Include 路径，编译生成 S19 烧录。两者是两颗不同的 MC9S08DZ60，不要混编。
 
-## 二、目录结构
+## 说明
 
-```
-E-BAJA/
-├── README.md                 本文件
-├── docs/
-│   ├── 架构说明.md            全栈四层 + 调度；SIL/生成器单列
-│   ├── 业务逻辑.md            编号化的整车业务规则
-│   ├── SIL.md                软件在环说明（规划）
-│   ├── 代码生成器.md          生成器说明（规划）
-│   └── 拆解对照表.md          原函数 → 新文件对照 + 已知差异 + Phase-2
-├── vcu/                      主控程序（64脚 MC9S08DZ60）
-│   ├── main.c                入口：HAL 初始化序列 + for(;;) App_Run()
-│   ├── vcu_api.h             汇总头（按层 include 全部模块）
-│   ├── vcu_config.h          全部阈值/标定常数/功能开关/调试开关
-│   ├── vcu_globals.c/.h      全局变量 + 标定表（段属性保持原样）
-│   ├── scheduler/            调度：App_Init / App_Run（替代原 app_schedule）
-│   ├── components/           ① 应用层：4 个 SWC，各带 subModules 子模块
-│   │   ├── SigPro_VCU_SWC/         sensing / brake_pressure / pedalbox / driveline
-│   │   ├── CalMotTrq_VCU_SWC/      brake_priority / derate / ramp / torque_vector
-│   │   ├── SafetyMonitor_VCU_SWC/  imu_safety / vehicle_fsm / sdc_monitor / drive_enable / fault_monitor(占位)
-│   │   └── Telem_VCU_SWC/          fault_code / dash_frame
-│   ├── common_libs/          ② 服务/中间件层：filter / dearunits / lerp_lut / utils / can_library(占位)
-│   ├── driver/               ③ 驱动层：drv_adc / drv_pwm / drv_rtc / drv_can / drv_uart_imu
-│   └── hal/                  ④ HAL：hal_system / hal_timer / hal_adc / hal_sci / hal_pwm / hal_can / hal_gpio
-├── display/                  仪表程序（32脚 MC9S08DZ60 → 迪文 T5UIC2 串口屏，仍为 Phase-1 四层结构）
-│   ├── main.c
-│   ├── app_schedule.c/.h
-│   ├── display_api.h / display_config.h / display_globals.c/.h
-│   ├── hal/                  hal_system / hal_timer / hal_sci
-│   ├── driver/               drv_dwin（迪文指令驱动） / drv_uart（RTC + SCI2 ISR）
-│   ├── middleware/           mid_fmt（数值格式化）
-│   └── app/                  swc_display（界面刷新 SWC）
-├── sil/                      软件在环测试台（仅 README，规划中，不属于四层）
-├── generators/               代码生成器脚本与配置（仅 README，规划中，不属于四层）
-└── legacy/                   原程序存档（只读参考，不参与编译）
-    ├── 2025VCU_最终验证版.c
-    └── yb26BAHA_display.c
-```
-
----
-
-## 三、两套程序速览
-
-### vcu/ —— 主控（64脚）
-- 输入：双路 CAN 角位移油门、AD6 油压、AD5 霍尔电流、AD13 小电池电压、九轴 SCI1、BMS CAN 0x1E1/0x1E2、60 脚倒档输入、59 脚安全回路
-- 输出：33/34 脚 TPM1 低有效 PWM（前/后电机）、46 脚 BRK_sgn 光耦低刹、45/36/48 脚倒档三灯、44 脚蜂鸣器、35 脚待驶灯、SCI2 → 仪表 0x03 帧（16 字节）
-- 安全逻辑：制动优先（油门原始值 ≥0x37 且制动 ≥212 连续 500 ms → 锁止，油门严格 <50% 且制动释放确认 300 ms 才解锁）、完全制动立即锁存、油压传感器故障确认（失效按完全制动）、双路油门超时/越界/不一致故障升级与恢复确认、安全回路断开立即撤销启动与输出
-- 完整规则与阈值表见 [`docs/业务逻辑.md`](docs/业务逻辑.md)
-
-### display/ —— 仪表（32脚）
-- 收主控 SCI2 的 0x03 帧 → 解析行程/小电池/总电流/电池温度/故障字
-- 迪文 T5UIC2 指令（0x55 文字 / 0x70 图片 / 0x5F 背光 / 0x71 区域恢复）刷新 5 行数值
-- 中文标签分步重画 + 数值变化才刷新（防花屏/防闪烁）
-
----
-
-## 四、如何用 CodeWarrior 编译
-
-拆解只改文件组织，不改工具链。在 CodeWarrior HCS08 里：
-
-1. 新建/打开工程（目标 MCU：MC9S08DZ60，与里程碑原工程设置一致）；
-2. `Add Files…` 把对应程序目录下**全部 .c** 加入源码组：
-   - `vcu/`：`main.c`、`scheduler/scheduler.c`、`components/` 下每个 SWC 的 `SWC_*.c` 与全部 `subModules/*/*.c`、`common_libs/*/*.c`、`driver/*.c`、`hal/*.c`（新增了 `components/SafetyMonitor_VCU_SWC/subModules/imu_safety/imu_safety.c`，别漏）；
-   - `display/`：`main.c`、`app_schedule.c`、`app/*.c`、`middleware/*.c`、`driver/*.c`、`hal/*.c`；
-3. Include 路径：把程序根目录（`vcu/` 或 `display/`）加入 User Paths——`vcu_api.h`/`display_api.h` 内的相对 include 基于它；
-4. 编译、链接生成 S19 烧录。
-
-> 两个程序是两颗不同的 DZ60（64 脚主控 / 32 脚小芯片），**分别建两个工程**，不要混编。
-
----
-
-## 五、Phase-2 待办（重构路线）
-
-- [ ] CodeWarrior 建工程并验证编译（本拆解的第一个待办）
-- [ ] 输出设备驱动化：新增 `drv_led`/`drv_buzzer`/`drv_gpio`（或同类命名），`hal_gpio` 补通用读/写；`vehicle_fsm`/`sdc_monitor`/`driveline` 不再直写 `PTxx`；`brake_priority` 经驱动输出 46 脚；Telem 发送包 `drv_uart_dash`；`drv_rtc` ISR 不直接写端口
-- [ ] ISR 瘦身：`drv_can`/`drv_uart_imu` 只收字节入缓冲，协议解析下沉 `common_libs/can_library` 与 IMU 协议库
-- [ ] 协议布局服务化：`dash_frame` 字节排布下沉通信库（VCU 与仪表两端同源），`fault_code` 码表可随诊断库统一
-- [ ] SIL：`sil/shims` + mocks + 首批用例（制动优先、油门合理性、启动状态机、帧回归），见 `docs/SIL.md`
-- [ ] Simulink 建模 + Embedded Coder 生成 `torque_vector`（生成物放 `components/CalMotTrq_VCU_SWC/subModules/torque_vector/`，永不手改）；`vehicle_fsm` 视情况评估
-- [ ] 协议/配置生成器：CAN 解析下沉时引入最小生成脚本（BMS/油门 codec、0x03 帧），见 `docs/代码生成器.md`
-- [ ] 切换目标芯片 SK322X407：只重写 `hal/`（+ 部分 driver 寄存器实现），上层接口不动
-
----
-
-## 六、说明
-
-- 本仓库代码来自已实车验证的生产程序；Phase-1/1.5 拆解**不改变任何控制逻辑、阈值与调试开关默认值**；所有标定值、阈值原样保留在 `vcu_config.h` / `display_config.h`。
-- `docs/业务逻辑.md` 由当前代码与注释整理，是评审与测试的契约文档；如发现文档与代码/实车规则不符，请提 issue 并以代码为准修订文档。
-- 历史版本与资料：`D:\Links\Desktop\26ybbaja\`（本机工作资料，不入库）。
+代码来自已实车验证的生产程序，重构不改变控制逻辑与参数，全部标定值、阈值与开关保留在 `vcu_config.h` / `display_config.h`。更多细节见 [`docs/架构说明.md`](docs/架构说明.md)。
